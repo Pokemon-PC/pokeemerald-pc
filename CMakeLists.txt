@@ -58,7 +58,9 @@ add_library(pem_hal STATIC
     ${PEM_PC_DIR}/timer_pc.c
     ${PEM_PC_DIR}/audio_pc.c
     ${PEM_PC_DIR}/nullread_pc.c
-    ${PEM_PC_DIR}/config_pc.c)
+    ${PEM_PC_DIR}/config_pc.c
+    ${PEM_PC_DIR}/hd/filter_pc.c
+    ${PEM_PC_DIR}/hd/hdpack_pc.c)
 target_include_directories(pem_hal PUBLIC ${PEM_PC_DIR})
 target_compile_definitions(pem_hal PUBLIC PLATFORM_PC=1)
 target_link_libraries(pem_hal PUBLIC pem::SDL2)
@@ -106,3 +108,10 @@ target_link_libraries(pem_autotest PRIVATE pem_hal_game pem_hal pem_game_flags)
 pem_low_address_link(pem_autotest)
 add_test(NAME hal_autotest
          COMMAND pem_autotest ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_BINARY_DIR})
+
+# --- HD packs: fingerprint test vectors (shared with the modding platform) ---
+add_executable(pem_hd_vectors ${PEM_PC_DIR}/tests/hd_vectors.c)
+target_link_libraries(pem_hd_vectors PRIVATE pem_hal_game pem_hal pem_game_flags)
+pem_low_address_link(pem_hd_vectors)
+add_test(NAME hd_vectors
+         COMMAND pem_hd_vectors ${PEM_PC_DIR}/tests/vecteurs/hd_empreintes.tsv)

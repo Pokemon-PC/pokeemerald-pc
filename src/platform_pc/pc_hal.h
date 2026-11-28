@@ -52,6 +52,10 @@ void pc_timers_reset(void);
 
 /* ---- video and input (video_pc.c) ---------------------------------------- */
 bool pc_video_init(void);          /* PEM_HEADLESS=1: no window */
+/* Pass run on the scaled frame (argb: w x h GBA pixels; out: scale times
+ * bigger), e.g. high-resolution text. Set before pc_video_init. */
+typedef void (*PcHiresPass)(const uint32_t *argb, int w, int h, uint32_t *out, int scale);
+void pc_video_set_hires_pass(PcHiresPass fn);
 void pc_video_present(const uint32_t *argb240x160);
 /* Polls host events; returns the GBA keys held (active high, KEY_* bits). */
 uint16_t pc_input_poll(void);
@@ -84,6 +88,8 @@ void pc_audio_init(void);   /* PEM_MUTE=1: no device; PEM_WAV=file.wav: record *
  * engine rate) plus the PSG channels read from NR10-NR52. */
 void pc_audio_frame(const int8_t *right, const int8_t *left, int n);
 void pc_audio_shutdown(void);
+/* Frame rate the game really runs at (smooth video), for the samples made per frame. */
+void pc_audio_set_frame_rate(double hz);
 
 /* ---- crash reports and hang watchdog (crash_pc.c) ------------------------ */
 void pc_crash_install(void);   /* call on the game thread */
@@ -103,5 +109,10 @@ bool pc_emulate_null_access(uint64_t *regs[16], uint64_t *rip, uint32_t *eflags,
 void pc_lang_apply(void);
 const char *pc_lang_current(void);
 void pc_lang_make_writable(const void *p, size_t n);
+/* The shared ROM folder (PEM_ROM_DIR, config.ini rom_dir), "" if none. */
+void pc_rom_dir(char *out, size_t n);
+/* Local data folder for what is taken from the player's own ROMs
+ * (PEM_DATA_DIR, default pc_data/ next to the executable); created. */
+void pc_hd_data_dir(char *out, size_t n);
 
 #endif /* PEM_PC_HAL_H */

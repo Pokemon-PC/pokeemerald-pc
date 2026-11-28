@@ -21,6 +21,8 @@
 #include "hw_pc.h"
 #include "pc_hal.h"
 #include "platform_pc.h"
+#include "hd/hd_pc.h"
+#include "gpu_pc.h"
 
 void AgbMain(void);
 void RegisterRamReset(uint32_t flags);
@@ -79,9 +81,17 @@ void SoftResetRom(uint32_t flags) {
 static long s_exit_after = -1;
 static char *s_shots;   /* PEM_SHOT, any length */
 
+const uint32_t *pc_video_output(int *w, int *h);
 static void save_bmp(const char *path, const uint32_t *argb) {
-    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom((void *)argb, PC_GBA_WIDTH, PC_GBA_HEIGHT, 32,
-                                                        PC_GBA_WIDTH * 4, SDL_PIXELFORMAT_ARGB8888);
+    int w = pc_gpu_out_width(), h = PC_GBA_HEIGHT;
+    const char *o = getenv("PEM_SHOT_OUTPUT");   /* what the window shows (filters) */
+    if (o && *o && *o != '0') {
+        const uint32_t *out = pc_video_output(&w, &h);
+        if (out) argb = out;
+        else w = pc_gpu_out_width(), h = PC_GBA_HEIGHT;
+    }
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormatFrom((void *)argb, w, h, 32,
+                                                        w * 4, SDL_PIXELFORMAT_ARGB8888);
     if (!s || SDL_SaveBMP(s, path) != 0) {
         pc_warn("cannot save %s: %s", path, SDL_GetError());
     } else {
@@ -240,6 +250,9 @@ static void run_game(void *arg) {
     (void)arg;
     pc_crash_install();
     pc_lang_apply();          /* French strings, before the snapshot */
+    pc_hd_init();             /* graphics style; first launch: extracts the battle sprites */
+    pc_text_hd_init();        /* high-resolution text (before the video starts) */
+    pc_battle_hd_install();
     snapshot_game_data();
     if (setjmp(s_reset_jump) != 0) {
         memcpy(GAME_DATA_BEGIN, s_snapshot, s_snapshot_size);

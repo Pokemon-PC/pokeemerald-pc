@@ -64,6 +64,11 @@ static int s_seq_step;
 static SDL_AudioDeviceID s_dev;
 static bool s_fast;
 static double s_out_acc;
+/* Real frame rate of the game (smooth video: locked to the display, e.g.
+ * 60 Hz instead of 59.73): samples are made for that rate, and nudged by
+ * up to 0.5% to keep the queue near its target. */
+static double s_game_hz = FRAME_HZ;
+void pc_audio_set_frame_rate(double hz) { s_game_hz = hz > 1.0 ? hz : FRAME_HZ; }
 static int16_t s_out[4096 * 2];
 static int s_prev_r, s_prev_l;   /* last DirectSound sample of the previous frame */
 
@@ -319,7 +324,13 @@ void pc_audio_frame(const int8_t *right, const int8_t *left, int n) {
     }
     psg_read_registers();
 
-    s_out_acc += OUT_RATE / FRAME_HZ;
+    double per_frame = OUT_RATE / s_game_hz;
+    if (s_dev && !s_fast && s_game_hz != FRAME_HZ) {
+        double queued = (double)SDL_GetQueuedAudioSize(s_dev) / 4.0, target = per_frame * 4;
+        double corr = 1.0 - (queued - target) / (per_frame * 400.0);
+        per_frame *= corr < 0.995 ? 0.995 : corr > 1.005 ? 1.005 : corr;
+    }
+    s_out_acc += per_frame;
     int m = (int)s_out_acc;
     s_out_acc -= m;
     if (m > 4096) {

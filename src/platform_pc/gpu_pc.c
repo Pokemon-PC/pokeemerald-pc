@@ -37,13 +37,81 @@ static void latch_ref(int i, bool force) {
     }
 }
 
+/* ---------------------------------------------------------- wide screen
+ * The line can be wider than the GBA's 240 pixels: s_side extra pixels on
+ * each side (x from -s_side to 240 + s_side). What the GBA cannot know is
+ * asked to the game side: a BG tile for those columns (overworld, drawn
+ * from the map), else the sides stay black (menus, battles: pillarbox). */
+#define MAX_SIDE 64
+#define LW (W + 2 * MAX_SIDE)
+static int s_side;
+static bool s_wide_on;
+static PcWideTileFn s_wide_tile;
+
+void pc_gpu_set_side(int side) {
+    s_side = side < 0 ? 0 : side > MAX_SIDE ? MAX_SIDE : side;
+}
+int pc_gpu_side(void) { return s_side; }
+int pc_gpu_out_width(void) { return W + 2 * s_side; }
+void pc_gpu_set_wide_source(PcWideTileFn fn) { s_wide_tile = fn; }
+void pc_gpu_set_wide_active(bool on) { s_wide_on = on; }
+
+/* Where each pixel of the frame comes from (high-resolution text, HD
+ * packs). Bit 31 valid, bit 24 colour shown as in the palette (no blending
+ * or brightness effect). Text BG pixel (bit 30 clear): bits 0-15 tilemap
+ * entry, 16-18 x and 19-21 y inside the tile (screen orientation), 22-23 BG.
+ * Sprite pixel (bit 30 set, non-affine sprites only): bits 0-6 OAM entry,
+ * 8-13 x and 14-19 y in the sprite picture (after flips). */
+static uint32_t s_src[H][LW];
+static bool s_track;
+void pc_gpu_track_sources(bool on) { s_track = on; }
+const uint32_t *pc_gpu_sources(int *stride) {
+    *stride = LW;
+    return &s_src[0][MAX_SIDE];   /* x = 0 */
+}
+
+#define MAX_OVERRIDES 8
+static PcObjOverride s_ovr[MAX_OVERRIDES];
+static int s_novr;
+static void (*s_frame_cb)(void);
+
+void pc_gpu_set_obj_overrides(const PcObjOverride *list, int n) {
+    if (n > MAX_OVERRIDES) n = MAX_OVERRIDES;
+    if (n > 0) memcpy(s_ovr, list, (size_t)n * sizeof *list);
+    s_novr = n < 0 ? 0 : n;
+}
+
+void pc_gpu_set_frame_callback(void (*fn)(void)) { s_frame_cb = fn; }
+
 void pc_gpu_frame_start(void) {
+    if (s_frame_cb) s_frame_cb();
     latch_ref(0, true);
     latch_ref(1, true);
 }
 
 /* ------------------------------------------------------------ backgrounds */
 
+/* Colour of pixel (px, py) of tilemap entry e on a text BG, or 0. */
+static inline uint16_t text_tile_pixel(uint32_t charbase, bool bpp8, uint16_t e, int px, int py) {
+    if (e & 0x400) px = 7 - px;
+    if (e & 0x800) py = 7 - py;
+    uint32_t tile = e & 0x3FF;
+    if (bpp8) {
+        uint32_t a = charbase + tile * 64 + (uint32_t)(py * 8 + px);
+        if (a >= 0x10000) return 0;
+        uint8_t ci = VRAM8[a];
+        return ci ? (uint16_t)(OPAQUE | (PAL[ci] & 0x7FFF)) : 0;
+    }
+    uint32_t a = charbase + tile * 32 + (uint32_t)(py * 4 + (px >> 1));
+    if (a >= 0x10000) return 0;
+    uint8_t ci = (VRAM8[a] >> ((px & 1) * 4)) & 0xF;
+    return ci ? (uint16_t)(OPAQUE | (PAL[(e >> 12) * 16 + ci] & 0x7FFF)) : 0;
+}
+
+/* Tilemap entry and pixel of each text BG pixel of the line (s_track). */
+static uint32_t s_bginfo[4][LW];
+
+/* line[] is indexed x + s_side. */
 static void render_text_bg(int bg, int y, uint16_t *line) {
     uint16_t cnt = IO16(0x08 + bg * 2);
     uint32_t charbase = ((cnt >> 2) & 3) * 0x4000u;
@@ -54,7 +122,15 @@ static void render_text_bg(int bg, int y, uint16_t *line) {
     int hofs = IO16(0x10 + bg * 4) & 0x1FF, vofs = IO16(0x12 + bg * 4) & 0x1FF;
     int sy = (y + vofs) & (hpx - 1);
 
-    for (int x = 0; x < W; x++) {
+    for (int x = -s_side; x < W + s_side; x++) {
+        if (x < 0 || x >= W) {
+            uint16_t e;
+            int px, py;
+            if (s_wide_on && s_wide_tile && s_wide_tile(bg, x, y, &e, &px, &py)) {
+                line[x + s_side] = text_tile_pixel(charbase, bpp8, e, px, py);
+            }
+            continue;
+        }
         int sx = (x + hofs) & (wpx - 1);
         uint32_t block = (uint32_t)((sy >> 8) * (wpx >> 8) + (sx >> 8));
         uint32_t mapaddr = screenbase + block * 0x800u + (uint32_t)(((sy & 255) >> 3) * 32 + ((sx & 255) >> 3)) * 2;
@@ -62,22 +138,8 @@ static void render_text_bg(int bg, int y, uint16_t *line) {
             continue;
         }
         uint16_t e = (uint16_t)(VRAM8[mapaddr] | (VRAM8[mapaddr + 1] << 8));
-        int px = sx & 7, py = sy & 7;
-        if (e & 0x400) px = 7 - px;
-        if (e & 0x800) py = 7 - py;
-        uint32_t tile = e & 0x3FF;
-        uint8_t ci;
-        if (bpp8) {
-            uint32_t a = charbase + tile * 64 + (uint32_t)(py * 8 + px);
-            if (a >= 0x10000) continue;
-            ci = VRAM8[a];
-            if (ci) line[x] = OPAQUE | (PAL[ci] & 0x7FFF);
-        } else {
-            uint32_t a = charbase + tile * 32 + (uint32_t)(py * 4 + (px >> 1));
-            if (a >= 0x10000) continue;
-            ci = (VRAM8[a] >> ((px & 1) * 4)) & 0xF;
-            if (ci) line[x] = OPAQUE | (PAL[(e >> 12) * 16 + ci] & 0x7FFF);
-        }
+        line[x + s_side] = text_tile_pixel(charbase, bpp8, e, sx & 7, sy & 7);
+        if (s_track) s_bginfo[bg][x + s_side] = 0x80000000u | e | (uint32_t)(sx & 7) << 16 | (uint32_t)(sy & 7) << 19 | (uint32_t)bg << 22;
     }
 }
 
@@ -86,8 +148,10 @@ static void render_affine_bg(int bg, int y, uint16_t *line, int mode) {
     int i = bg - 2;
     uint16_t cnt = IO16(0x08 + bg * 2);
     int16_t pa = (int16_t)IO16(0x20 + i * 0x10), pc = (int16_t)IO16(0x24 + i * 0x10);
-    int32_t cx = s_refx[i], cy = s_refy[i];
     (void)y;
+    /* Only the GBA's 240 columns: the sides show nothing of these layers. */
+    int32_t cx = s_refx[i], cy = s_refy[i];
+    uint16_t *l = line + s_side;
 
     if (mode == 0) {
         uint32_t charbase = ((cnt >> 2) & 3) * 0x4000u;
@@ -107,7 +171,7 @@ static void render_affine_bg(int bg, int y, uint16_t *line, int mode) {
             uint32_t a = charbase + VRAM8[mapaddr] * 64u + (uint32_t)((ty & 7) * 8 + (tx & 7));
             if (a >= 0x10000) continue;
             uint8_t ci = VRAM8[a];
-            if (ci) line[x] = OPAQUE | (PAL[ci] & 0x7FFF);
+            if (ci) l[x] = OPAQUE | (PAL[ci] & 0x7FFF);
         }
         return;
     }
@@ -119,10 +183,10 @@ static void render_affine_bg(int bg, int y, uint16_t *line, int mode) {
         if (tx < 0 || ty < 0 || tx >= bw || ty >= bh) continue;
         if (mode == 4) {
             uint8_t ci = VRAM8[page + (uint32_t)(ty * 240 + tx)];
-            if (ci) line[x] = OPAQUE | (PAL[ci] & 0x7FFF);
+            if (ci) l[x] = OPAQUE | (PAL[ci] & 0x7FFF);
         } else {
             uint32_t a = page + (uint32_t)(ty * bw + tx) * 2;
-            line[x] = OPAQUE | ((VRAM8[a] | (VRAM8[a + 1] << 8)) & 0x7FFF);
+            l[x] = OPAQUE | ((VRAM8[a] | (VRAM8[a + 1] << 8)) & 0x7FFF);
         }
     }
 }
@@ -135,23 +199,88 @@ static const uint8_t kObjSize[3][4][2] = {
     { { 8, 16 }, { 8, 32 }, { 16, 32 }, { 32, 64 } },   /* vertical */
 };
 
+/* Indexed x + s_side. */
 typedef struct {
-    uint16_t color[W];   /* OPAQUE | BGR555 */
-    uint8_t  prio[W];
-    uint8_t  semi[W];    /* semi-transparent (mode 1) */
-    uint8_t  win[W];     /* inside the OBJ window */
+    uint16_t color[LW];   /* OPAQUE | BGR555 */
+    uint8_t  prio[LW];
+    uint8_t  semi[LW];    /* semi-transparent (mode 1) */
+    uint8_t  win[LW];     /* inside the OBJ window */
+    uint32_t src[LW];     /* source of the pixel (s_track), see s_src */
 } ObjLine;
+
+/* Visible columns of the line: the GBA's, plus the sides when they show
+ * the game. */
+static inline int x_min(void) { return s_wide_on ? -s_side : 0; }
+static inline int x_max(void) { return s_wide_on ? W + s_side : W; }
+
+static void put_obj_pixel(ObjLine *ol, int sx, uint16_t col, int prio, int mode, uint32_t src) {
+    int i = sx + s_side;
+    if (mode == 2) {
+        ol->win[i] = 1;
+        return;
+    }
+    if (prio < ol->prio[i]) {
+        ol->color[i] = OPAQUE | (col & 0x7FFF);
+        ol->prio[i] = (uint8_t)prio;
+        ol->semi[i] = mode == 1;
+        ol->src[i] = src;
+    }
+}
+
+/* Line y of an OAM entry replaced by a picture (see PcObjOverride). */
+static void render_override(int y, ObjLine *ol, const PcObjOverride *o, uint16_t a0, uint16_t a1,
+                            int ox, int oy, int bw, int bh, int prio, int mode) {
+    if (y >= o->clip_y) return;
+    bool affine = (a0 >> 8) & 1;
+    int cx = ox + bw / 2 + o->screen_dx, cy = oy + bh / 2 + o->screen_dy;
+    int dy = y - cy;
+    int xmin = x_min(), xmax = x_max();
+    if (!affine) {
+        int ly = (a1 & 0x2000) ? -dy - 1 : dy;
+        int row = ly - o->anchor_dy + o->ay;
+        if (row < 0 || row >= o->ch) return;
+        const uint8_t *src = o->canvas + row * o->cw;
+        int x0 = cx + o->anchor_dx - o->ax, x1 = x0 + o->cw;
+        bool hf = (a1 & 0x1000) != 0;
+        if (hf) {   /* mirrored around the sprite centre */
+            x1 = cx - (o->anchor_dx - o->ax);
+            x0 = x1 - o->cw;
+        }
+        for (int sx = x0 < xmin ? xmin : x0; sx < x1 && sx < xmax; sx++) {
+            int dx = sx - cx;
+            int lx = hf ? -dx - 1 : dx;
+            int col = lx - o->anchor_dx + o->ax;
+            if (col < 0 || col >= o->cw) continue;
+            uint8_t ci = src[col];
+            if (ci) put_obj_pixel(ol, sx, o->pal[ci], prio, mode, 0);
+        }
+        return;
+    }
+    int g = (a1 >> 9) & 0x1F;
+    int16_t pa = (int16_t)OAM16[g * 16 + 3], pb = (int16_t)OAM16[g * 16 + 7];
+    int16_t pc = (int16_t)OAM16[g * 16 + 11], pd = (int16_t)OAM16[g * 16 + 15];
+    for (int sx = xmin; sx < xmax; sx++) {
+        int dx = sx - cx;
+        int lx = (pa * dx + pb * dy) >> 8, ly = (pc * dx + pd * dy) >> 8;
+        int col = lx - o->anchor_dx + o->ax, row = ly - o->anchor_dy + o->ay;
+        if (col < 0 || row < 0 || col >= o->cw || row >= o->ch) continue;
+        uint8_t ci = o->canvas[row * o->cw + col];
+        if (ci) put_obj_pixel(ol, sx, o->pal[ci], prio, mode, 0);
+    }
+}
 
 static void render_objs(int y, ObjLine *ol) {
     uint16_t dispcnt = IO16(0);
     bool map1d = (dispcnt >> 6) & 1;
     bool bitmap = (dispcnt & 7) >= 3;
     const uint8_t *objvram = VRAM8 + 0x10000;
+    int xmin = x_min(), xmax = x_max();
 
     memset(ol->color, 0, sizeof ol->color);
     memset(ol->prio, 4, sizeof ol->prio);
     memset(ol->semi, 0, sizeof ol->semi);
     memset(ol->win, 0, sizeof ol->win);
+    if (s_track) memset(ol->src, 0, sizeof ol->src);
 
     for (int n = 0; n < 128; n++) {
         uint16_t a0 = OAM16[n * 4], a1 = OAM16[n * 4 + 1], a2 = OAM16[n * 4 + 2];
@@ -167,15 +296,30 @@ static void render_objs(int y, ObjLine *ol) {
         if (oy >= H) oy -= 256;
         int ox = a1 & 0x1FF;
         if (ox >= 256) ox -= 512;
-        if (y < oy || y >= oy + bh) continue;
-
+        /* Wide screen: X is 9 bits, so x >= 256 (right side) wraps to the
+         * far left, where nothing visible can be. */
+        if (s_wide_on && ox + bw <= -s_side && ox + 512 < W + s_side) ox += 512;
         int mode = (a0 >> 10) & 3;
         if (mode == 3) continue;
         bool bpp8 = (a0 >> 13) & 1;
         uint32_t tile = a2 & 0x3FF;
-        if (bitmap && tile < 512) continue;
         int prio = (a2 >> 10) & 3;
         int palbank = a2 >> 12;
+        if (s_novr && !bpp8) {
+            const PcObjOverride *o = NULL;
+            for (int k = 0; k < s_novr; k++) {
+                if (s_ovr[k].tile == tile && s_ovr[k].palbank == palbank) {
+                    o = &s_ovr[k];
+                    break;
+                }
+            }
+            if (o) {
+                render_override(y, ol, o, a0, a1, ox, oy, bw, bh, prio, mode);
+                continue;
+            }
+        }
+        if (y < oy || y >= oy + bh) continue;
+        if (bitmap && tile < 512) continue;
         int rowtiles = map1d ? (w / 8) * (bpp8 ? 2 : 1) : 32;
 
         int16_t pa = 0x100, pb = 0, pc = 0, pd = 0x100;
@@ -189,7 +333,7 @@ static void render_objs(int y, ObjLine *ol) {
         int ly = y - oy;
         for (int lx = 0; lx < bw; lx++) {
             int sx = ox + lx;
-            if (sx < 0 || sx >= W) continue;
+            if (sx < xmin || sx >= xmax) continue;
             int tx, ty;
             if (affine) {
                 int dx = lx - bw / 2, dy = ly - bh / 2;
@@ -213,16 +357,10 @@ static void render_objs(int y, ObjLine *ol) {
                 col = PAL[256 + palbank * 16 + ci];
             }
             if (!ci) continue;
-            if (mode == 2) {
-                ol->win[sx] = 1;
-                continue;
-            }
             /* Lower OAM index wins among sprites; then by priority. */
-            if (prio < ol->prio[sx]) {
-                ol->color[sx] = OPAQUE | (col & 0x7FFF);
-                ol->prio[sx] = (uint8_t)prio;
-                ol->semi[sx] = mode == 1;
-            }
+            uint32_t src = 0;
+            if (s_track && !affine && !bpp8) src = 0xC0000000u | (uint32_t)n | (uint32_t)tx << 8 | (uint32_t)ty << 14;
+            put_obj_pixel(ol, sx, col, prio, mode, src);
         }
     }
 }
@@ -263,17 +401,19 @@ static bool in_range(int v, int lo, int hi, int limit) {
     return v >= lo || v < hi;              /* left > right: wraps around */
 }
 
+/* out: pc_gpu_out_width() pixels. */
 void pc_gpu_render_line(int y, uint32_t *out) {
     uint16_t dispcnt = IO16(0);
+    int ow = W + 2 * s_side;
     if (dispcnt & 0x80) {                 /* forced blank: white */
-        for (int x = 0; x < W; x++) out[x] = 0xFFFFFFFFu;
+        for (int x = 0; x < ow; x++) out[x] = (x < s_side || x >= s_side + W) && !s_wide_on ? 0xFF000000u : 0xFFFFFFFFu;
         return;
     }
     latch_ref(0, false);
     latch_ref(1, false);
 
     int mode = dispcnt & 7;
-    static uint16_t bgline[4][W];
+    static uint16_t bgline[4][LW];
     bool bg_on[4] = { false, false, false, false };
     for (int bg = 0; bg < 4; bg++) {
         if (!((dispcnt >> (8 + bg)) & 1)) continue;
@@ -282,6 +422,7 @@ void pc_gpu_render_line(int y, uint32_t *out) {
         bool bmp = mode >= 3 && mode <= 5 && bg == 2;
         if (!text && !aff && !bmp) continue;
         memset(bgline[bg], 0, sizeof bgline[bg]);
+        if (s_track) memset(s_bginfo[bg], 0, sizeof s_bginfo[bg]);
         if (text) render_text_bg(bg, y, bgline[bg]);
         else render_affine_bg(bg, y, bgline[bg], bmp ? mode : 0);
         bg_on[bg] = true;
@@ -290,25 +431,28 @@ void pc_gpu_render_line(int y, uint32_t *out) {
     bool obj_on = (dispcnt >> 12) & 1;
     if (obj_on || (dispcnt & 0x8000)) render_objs(y, &ol);
 
-    /* Window masks: bit 0-3 BG, 4 OBJ, 5 color effect. */
+    /* Window masks: bit 0-3 BG, 4 OBJ, 5 color effect. The sides use the
+     * nearest GBA column (fades and transitions cover them too). */
     bool any_win = (dispcnt & 0xE000) != 0;
     uint16_t winin = IO16(0x48), winout = IO16(0x4A);
-    uint8_t wmask[W];
-    for (int x = 0; x < W; x++) {
+    static uint8_t wmask[LW];
+    for (int i = 0; i < ow; i++) {
+        int x = i - s_side;
+        int wx = x < 0 ? 0 : x >= W ? W - 1 : x;
         uint8_t m = 0x3F;
         if (any_win) {
             m = winout & 0x3F;
-            if ((dispcnt & 0x8000) && obj_on && ol.win[x]) m = (winout >> 8) & 0x3F;
+            if ((dispcnt & 0x8000) && obj_on && ol.win[i]) m = (winout >> 8) & 0x3F;
             for (int wi = 1; wi >= 0; wi--) {
                 if (!((dispcnt >> (13 + wi)) & 1)) continue;
                 uint16_t wh = IO16(0x40 + wi * 2), wv = IO16(0x44 + wi * 2);
                 int x1 = wh >> 8, x2 = wh & 0xFF, y1 = wv >> 8, y2 = wv & 0xFF;
-                if (in_range(x, x1, x2, W) && in_range(y, y1, y2, H)) {
+                if (in_range(wx, x1, x2, W) && in_range(y, y1, y2, H)) {
                     m = (winin >> (wi * 8)) & 0x3F;
                 }
             }
         }
-        wmask[x] = m;
+        wmask[i] = m;
     }
 
     uint16_t bldcnt = IO16(0x50), bldalpha = IO16(0x52);
@@ -319,34 +463,43 @@ void pc_gpu_render_line(int y, uint32_t *out) {
     int effect = (bldcnt >> 6) & 3;
     uint16_t backdrop = PAL[0] & 0x7FFF;
 
-    for (int x = 0; x < W; x++) {
+    for (int i = 0; i < ow; i++) {
+        int x = i - s_side;
+        if ((x < 0 || x >= W) && !s_wide_on) {   /* pillarbox */
+            out[i] = 0xFF000000u;
+            continue;
+        }
         /* Find the two front-most layers: 0-3 BG, 4 OBJ, 5 backdrop. */
-        int top = 5, second = 5, topprio = 4, secprio = 4;
+        int top = 5, second = 5;
         uint16_t topc = backdrop, secc = backdrop;
         for (int prio = 0; prio < 4 && second == 5; prio++) {
-            if (obj_on && (wmask[x] & 0x10) && (ol.color[x] & OPAQUE) && ol.prio[x] == prio) {
-                if (top == 5) { top = 4; topc = ol.color[x]; topprio = prio; }
-                else if (second == 5) { second = 4; secc = ol.color[x]; secprio = prio; }
+            if (obj_on && (wmask[i] & 0x10) && (ol.color[i] & OPAQUE) && ol.prio[i] == prio) {
+                if (top == 5) { top = 4; topc = ol.color[i]; }
+                else if (second == 5) { second = 4; secc = ol.color[i]; }
             }
             for (int bg = 0; bg < 4; bg++) {
-                if (!bg_on[bg] || !(wmask[x] & (1 << bg)) || !(bgline[bg][x] & OPAQUE)) continue;
+                if (!bg_on[bg] || !(wmask[i] & (1 << bg)) || !(bgline[bg][i] & OPAQUE)) continue;
                 if ((IO16(0x08 + bg * 2) & 3) != prio) continue;
-                if (top == 5) { top = bg; topc = bgline[bg][x]; topprio = prio; }
-                else if (second == 5) { second = bg; secc = bgline[bg][x]; secprio = prio; break; }
+                if (top == 5) { top = bg; topc = bgline[bg][i]; }
+                else if (second == 5) { second = bg; secc = bgline[bg][i]; break; }
             }
         }
-        (void)topprio;
-        (void)secprio;
         uint16_t c = topc & 0x7FFF;
         bool t1 = (bldcnt >> top) & 1, t2 = (bldcnt >> (8 + second)) & 1;
-        if (top == 4 && ol.semi[x] && t2) {
+        uint16_t raw = c;
+        if (top == 4 && ol.semi[i] && t2) {
             c = blend_alpha(c, secc & 0x7FFF, eva, evb);   /* forced alpha */
-        } else if (wmask[x] & 0x20) {
+        } else if (wmask[i] & 0x20) {
             if (effect == 1 && t1 && t2) c = blend_alpha(c, secc & 0x7FFF, eva, evb);
             else if (effect == 2 && t1) c = brighten(c, evy, true);
             else if (effect == 3 && t1) c = brighten(c, evy, false);
         }
-        out[x] = to_argb(c);
+        out[i] = to_argb(c);
+        if (s_track) {
+            uint32_t src = top < 4 ? s_bginfo[top][i] : top == 4 ? ol.src[i] : 0;
+            if (src && c == raw) src |= 1u << 24;
+            s_src[y][MAX_SIDE + x] = src;
+        }
     }
 
     /* Affine counters advance by (pb, pd) after each line. */
@@ -358,7 +511,8 @@ void pc_gpu_render_line(int y, uint32_t *out) {
 
 void pc_gpu_render_frame(uint32_t *out) {
     pc_gpu_frame_start();
+    int ow = pc_gpu_out_width();
     for (int y = 0; y < H; y++) {
-        pc_gpu_render_line(y, out + y * W);
+        pc_gpu_render_line(y, out + y * ow);
     }
 }

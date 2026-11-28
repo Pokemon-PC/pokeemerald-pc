@@ -181,6 +181,13 @@ add_executable(pokeemerald
     ${PEM_ROOT}/src/platform_pc/debug_pc.c
     ${PEM_ROOT}/src/platform_pc/lang_pc.c
     ${PEM_ROOT}/src/platform_pc/lang_tables_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/hd_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/nds_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/gen5_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/battle_hd_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/wide_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/text_hd_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/charmap_pc.c
     ${PEM_GAME_DATA_OBJS})
 target_link_libraries(pokeemerald PRIVATE pem_game pem_hal_game pem_hal pem_game_flags pem::SDL2main pem::SDL2)
 pem_low_address_link(pokeemerald)

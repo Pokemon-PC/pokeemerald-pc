@@ -475,12 +475,19 @@ void FillWindowPixelBuffer(u8 windowId, u8 fillValue)
     distanceLoop++;                                                             \
 }
 
+#ifdef PLATFORM_PC
+void PcTextWindowScrolled(u8 windowId, u8 direction, u8 distance);
+#endif
+
 void ScrollWindow(u8 windowId, u8 direction, u8 distance, u8 fillValue)
 {
     struct WindowTemplate window = gWindows[windowId].window;
     u8 *tileData = gWindows[windowId].tileData;
     u32 fillValue32 = (fillValue << 24) | (fillValue << 16) | (fillValue << 8) | fillValue;
     s32 size = window.height * window.width * 32;
+#ifdef PLATFORM_PC
+    PcTextWindowScrolled(windowId, direction, distance);
+#endif
     u32 width = window.width;
     s32 i;
     s32 srcOffset, destOffset;

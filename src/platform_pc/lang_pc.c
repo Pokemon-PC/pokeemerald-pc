@@ -143,7 +143,7 @@ static uint8_t *find_in_dir(const char *dir, char *found, size_t n) {
 /* The shared ROM folder: PEM_ROM_DIR, else config.ini [game] rom_dir (or
  * [options] rom_dir, the key's place in the DS ports). Relative paths are
  * taken from the executable's folder. "" if none. */
-static void rom_dir(char *out, size_t n) {
+void pc_rom_dir(char *out, size_t n) {
     const char *d = getenv("PEM_ROM_DIR");
     if (d == NULL || *d == '\0') {
         d = pc_config_get("game", "rom_dir", NULL);
@@ -192,7 +192,7 @@ static uint8_t *find_french_rom(char *path, size_t n) {
     }
     if (rom == NULL) {
         char dir[1024];
-        rom_dir(dir, sizeof dir);
+        pc_rom_dir(dir, sizeof dir);
         if (dir[0] != '\0') {
             rom = find_in_dir(dir, path, n);
             if (rom != NULL) {

@@ -14,6 +14,9 @@
 #include "fonts.h"
 
 static u16 RenderText(struct TextPrinter *);
+#ifdef PLATFORM_PC
+void PcTextGlyphDrawn(u8 windowId, u8 x, u8 y, u8 w, u8 h, u16 ch, u8 font, u8 fg, u8 bg, u8 sh);
+#endif
 static u32 RenderFont(struct TextPrinter *);
 static u16 FontFunc_Small(struct TextPrinter *);
 static u16 FontFunc_Normal(struct TextPrinter *);
@@ -1145,6 +1148,13 @@ static u16 RenderText(struct TextPrinter *textPrinter)
         }
 
         CopyGlyphToWindow(textPrinter);
+#ifdef PLATFORM_PC
+        // High-resolution text (src/platform_pc/hd/text_hd_pc.c).
+        PcTextGlyphDrawn(textPrinter->printerTemplate.windowId, textPrinter->printerTemplate.currentX,
+                         textPrinter->printerTemplate.currentY, gCurGlyph.width, gCurGlyph.height, currChar,
+                         subStruct->fontId, textPrinter->printerTemplate.fgColor,
+                         textPrinter->printerTemplate.bgColor, textPrinter->printerTemplate.shadowColor);
+#endif
 
         if (textPrinter->minLetterSpacing)
         {

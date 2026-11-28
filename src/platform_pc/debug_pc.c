@@ -99,7 +99,9 @@ void pc_debug_frame(unsigned long long frame) {
         return;
     }
     if (GetMonData(&gPlayerParty[0], MON_DATA_SPECIES) == SPECIES_NONE) {
-        ScriptGiveMon(SPECIES_MUDKIP, 5, ITEM_NONE, 0, 0, 0);
+        /* PEM_TEST_MON / PEM_TEST_FOE: other species (internal numbers). */
+        const char *m = getenv("PEM_TEST_MON");
+        ScriptGiveMon(m && *m ? (u16)atoi(m) : SPECIES_MUDKIP, 5, ITEM_NONE, 0, 0, 0);
         FlagSet(FLAG_SYS_POKEMON_GET);
         pc_log("test: gave a level-5 Mudkip at frame %llu", frame);
     }
@@ -108,7 +110,8 @@ void pc_debug_frame(unsigned long long frame) {
     }
     if (want_battle) {
         battle_at = ~0ull;
-        CreateMon(&gEnemyParty[0], SPECIES_POOCHYENA, 3, USE_RANDOM_IVS, 0, 0, OT_ID_PLAYER_ID, 0);
+        const char *f = getenv("PEM_TEST_FOE");
+        CreateMon(&gEnemyParty[0], f && *f ? (u16)atoi(f) : SPECIES_POOCHYENA, 3, USE_RANDOM_IVS, 0, 0, OT_ID_PLAYER_ID, 0);
         pc_log("test: wild battle (Mudkip L5 vs Poochyena L3) at frame %llu", frame);
         BattleSetup_StartWildBattle();
     }

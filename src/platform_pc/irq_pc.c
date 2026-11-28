@@ -36,7 +36,7 @@ static PcIntrFunc *s_table;
 static int s_table_count;
 static int s_line;             /* next line to process */
 static uint64_t s_frames;
-static uint32_t s_frame[PC_GBA_WIDTH * PC_GBA_HEIGHT];
+static uint32_t s_frame[(PC_GBA_WIDTH + 128) * PC_GBA_HEIGHT];   /* + wide-screen sides */
 static bool s_in_handler;
 
 /* IntrMain's priority order, as a table index for each IF bit. */
@@ -115,6 +115,18 @@ static void pace(void) {
     if (fast) {
         return;
     }
+    /* Smooth video: presenting waited for the display already. */
+    extern double pc_video_frame_rate(void);
+    extern bool pc_video_synced(void);
+    static int rate_set;
+    if (!rate_set) {
+        rate_set = 1;
+        if (pc_video_frame_rate() > 0) pc_audio_set_frame_rate(pc_video_frame_rate());
+    }
+    if (pc_video_synced()) {
+        next = 0;   /* timer restarts from now if the window is minimised */
+        return;
+    }
     uint64_t freq = SDL_GetPerformanceFrequency();
     uint64_t period = (uint64_t)(freq / FRAME_HZ);
     uint64_t now = SDL_GetPerformanceCounter();
@@ -145,7 +157,7 @@ static void do_line(int line) {
         pc_gpu_frame_start();
     }
     if (line < PC_GBA_HEIGHT) {
-        pc_gpu_render_line(line, s_frame + line * PC_GBA_WIDTH);
+        pc_gpu_render_line(line, s_frame + line * pc_gpu_out_width());
     }
     /* HBlank: DMA first (it stalls the CPU), then the IRQ. */
     pc_hw_set_vcount((uint16_t)line, true);

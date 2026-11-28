@@ -66,6 +66,15 @@ static void AddCameraPixelOffset(struct FieldCameraOffset *cameraOffset, u32 xOf
     cameraOffset->yPixelOffset += yOffset;
 }
 
+#ifdef PLATFORM_PC
+// Wide screen (src/platform_pc/hd/wide_pc.c): where the map view sits in the BG tilemaps.
+void PcGetFieldCameraTileOffset(u8 *x, u8 *y)
+{
+    *x = sFieldCameraOffset.xTileOffset;
+    *y = sFieldCameraOffset.yTileOffset;
+}
+#endif
+
 void ResetFieldCamera(void)
 {
     ResetCameraOffset(&sFieldCameraOffset);

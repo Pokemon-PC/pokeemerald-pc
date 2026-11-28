@@ -10,6 +10,9 @@
 
 #include "hw_pc.h"
 #include "platform_pc.h"
+#include "gpu_pc.h"
+#include "hd/filter_pc.h"
+#include "hd/hdpack_pc.h"
 
 #include <SDL.h>
 #include <stdlib.h>
@@ -61,6 +64,65 @@ static SDL_GameController *s_pad;
 static bool s_headless, s_quit;
 static uint16_t (*s_override)(uint64_t);
 static void (*s_frame_hook)(uint64_t, const uint32_t *);
+/* Smoothing filter (modern style): output of the last presented frame. */
+static PcFilter s_filter;
+static uint32_t *s_out;
+static int s_out_w = PC_GBA_WIDTH, s_out_h = PC_GBA_HEIGHT;
+static int s_in_w = PC_GBA_WIDTH;   /* rendered width (wide screen: more) */
+static bool s_out_wanted;   /* headless: filter only when shots ask for it */
+/* Smooth mode: presented in step with the display (vsync), one game frame
+ * per refresh (or per k refreshes on 120/180/240 Hz screens). */
+static double s_sync_hz;    /* 0: the game paces itself with a timer */
+static int s_repeat = 1;
+double pc_video_frame_rate(void) { return s_sync_hz; }
+/* High-resolution pass (text drawn with a TTF font), run on the scaled
+ * frame; needs a scaled output (4x at least). */
+static PcHiresPass s_hires;
+static int s_scale = 1;
+static bool s_reconfigure;
+void pc_video_set_hires_pass(PcHiresPass fn) {
+    s_hires = fn;
+    s_reconfigure = true;   /* output size changes: done at the next present */
+}
+/* True while presenting really waits for the display (not minimised). */
+bool pc_video_synced(void) {
+    return s_sync_hz > 0 && s_win && !(SDL_GetWindowFlags(s_win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN));
+}
+
+static void setup_filter(void) {
+    const char *f = getenv("PEM_FILTER");
+    if (f == NULL || !*f) f = pc_config_get("video", "filter", "none");
+    const char *style = getenv("PEM_GFX");
+    if (style == NULL || !*style) style = pc_config_get("graphics", "style", "modern");
+    bool modern = strcmp(style, "original") != 0 && strcmp(style, "gba") != 0;
+    s_filter = modern ? pc_filter_from_name(f) : PC_FILTER_NONE;
+    /* Wide screen (16:9): 22 more columns on each side, 284 x 160. */
+    const char *w = getenv("PEM_WIDE");
+    int wide = (w && *w) ? atoi(w) : pc_config_int("video", "widescreen", 0);
+    pc_gpu_set_side(modern && wide ? 22 : 0);
+    s_in_w = pc_gpu_out_width();
+    int k = pc_filter_scale(s_filter);
+    static bool packs_tried;
+    if (modern && !packs_tried) {
+        packs_tried = true;
+        pc_hdpack_init();
+    }
+    if (modern && (s_hires || pc_hdpack_active()) && k < 4) k = 4;
+    s_scale = k;
+    s_out_w = s_in_w * k;
+    s_out_h = PC_GBA_HEIGHT * k;
+    free(s_out);
+    s_out = malloc((size_t)s_out_w * s_out_h * 4);
+    const char *o = getenv("PEM_SHOT_OUTPUT");
+    const char *dump = getenv("PEM_HD_DUMP");   /* the HD pass must run to record tiles */
+    s_out_wanted = (o && *o && *o != '0') || (dump && *dump);
+}
+
+const uint32_t *pc_video_output(int *w, int *h) {
+    *w = s_out_w;
+    *h = s_out_h;
+    return s_out;
+}
 
 void pc_input_set_override(uint16_t (*fn)(uint64_t)) { s_override = fn; }
 void pc_video_set_frame_hook(void (*fn)(uint64_t, const uint32_t *)) { s_frame_hook = fn; }
@@ -69,6 +131,7 @@ bool pc_quit_requested(void) { return s_quit; }
 bool pc_video_init(void) {
     const char *h = getenv("PEM_HEADLESS");
     s_headless = h && *h && *h != '0';
+    setup_filter();
     if (s_headless) {
         return true;
     }
@@ -86,19 +149,46 @@ bool pc_video_init(void) {
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
     s_win = SDL_CreateWindow("Pokemon Emerald", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             PC_GBA_WIDTH * scale, PC_GBA_HEIGHT * scale, SDL_WINDOW_RESIZABLE);
+                             s_in_w * scale, PC_GBA_HEIGHT * scale, SDL_WINDOW_RESIZABLE);
     if (!s_win) {
         pc_warn("SDL_CreateWindow: %s", SDL_GetError());
         return false;
     }
-    s_ren = SDL_CreateRenderer(s_win, -1, SDL_RENDERER_ACCELERATED);
+    /* Smooth (modern style): if the display runs at a multiple of ~60 Hz. */
+    const char *sm = getenv("PEM_SMOOTH");
+    int smooth = (sm && *sm) ? atoi(sm) : pc_config_int("video", "smooth", 1);
+    const char *style = getenv("PEM_GFX");
+    if (style == NULL || !*style) style = pc_config_get("graphics", "style", "modern");
+    if (strcmp(style, "original") == 0 || strcmp(style, "gba") == 0) smooth = 0;
+    SDL_DisplayMode dm;
+    int refresh = 0;
+    if (smooth && SDL_GetCurrentDisplayMode(SDL_GetWindowDisplayIndex(s_win), &dm) == 0) refresh = dm.refresh_rate;
+    for (int k = 1; refresh > 0 && k <= 4; k++) {
+        double hz = (double)refresh / k;
+        if (hz > 58.5 && hz < 61.5) {
+            s_sync_hz = hz;
+            s_repeat = k;
+            break;
+        }
+    }
+    s_ren = s_sync_hz > 0 ? SDL_CreateRenderer(s_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
+    if (s_ren) {
+        pc_log("video: smooth, %d Hz display, %.2f game frames/s", refresh, s_sync_hz);
+    } else {
+        s_sync_hz = 0;
+        s_repeat = 1;
+        s_ren = SDL_CreateRenderer(s_win, -1, SDL_RENDERER_ACCELERATED);
+    }
     if (!s_ren) {
         s_ren = SDL_CreateRenderer(s_win, -1, SDL_RENDERER_SOFTWARE);
     }
-    SDL_RenderSetLogicalSize(s_ren, PC_GBA_WIDTH, PC_GBA_HEIGHT);
+    SDL_RenderSetLogicalSize(s_ren, s_in_w, PC_GBA_HEIGHT);
     SDL_RenderSetIntegerScale(s_ren, SDL_FALSE);
     s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                              PC_GBA_WIDTH, PC_GBA_HEIGHT);
+                              s_out_w, s_out_h);
+    if (s_tex && s_filter == PC_FILTER_LINEAR) {
+        SDL_SetTextureScaleMode(s_tex, SDL_ScaleModeLinear);
+    }
     if (pc_config_int("video", "fullscreen", 0)) {
         SDL_SetWindowFullscreen(s_win, SDL_WINDOW_FULLSCREEN_DESKTOP);
     }
@@ -110,13 +200,29 @@ void pc_video_present(const uint32_t *argb) {
     if (s_frame_hook) {
         s_frame_hook(pc_frame_count(), argb);
     }
+    if (s_reconfigure) {
+        s_reconfigure = false;
+        setup_filter();
+        if (s_tex) {
+            SDL_DestroyTexture(s_tex);
+            s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, s_out_w, s_out_h);
+            if (s_tex && s_filter == PC_FILTER_LINEAR) SDL_SetTextureScaleMode(s_tex, SDL_ScaleModeLinear);
+        }
+    }
+    if (s_out && (!s_headless || s_out_wanted)) {
+        pc_filter_apply(s_filter, argb, s_in_w, PC_GBA_HEIGHT, s_out, s_scale);
+        if (s_scale > 1) pc_hdpack_pass(argb, s_in_w, PC_GBA_HEIGHT, s_out, s_scale);
+        if (s_hires && s_scale > 1) s_hires(argb, s_in_w, PC_GBA_HEIGHT, s_out, s_scale);
+    }
     if (s_headless || !s_tex) {
         return;
     }
-    SDL_UpdateTexture(s_tex, NULL, argb, PC_GBA_WIDTH * 4);
-    SDL_RenderClear(s_ren);
-    SDL_RenderCopy(s_ren, s_tex, NULL, NULL);
-    SDL_RenderPresent(s_ren);
+    SDL_UpdateTexture(s_tex, NULL, s_out ? s_out : argb, s_out_w * 4);
+    for (int k = 0; k < s_repeat; k++) {
+        SDL_RenderClear(s_ren);
+        SDL_RenderCopy(s_ren, s_tex, NULL, NULL);
+        SDL_RenderPresent(s_ren);
+    }
 }
 
 static uint16_t keyboard_keys(void) {
