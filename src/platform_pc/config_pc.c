@@ -51,6 +51,7 @@ static const char kDefault[] =
     "battle_sprites = 1\n"
     "gen5_rom =         ; that ROM, if it is somewhere else\n"
     "hd_text = 1        ; modern: text drawn sharp at the window's resolution (TrueType font)\n"
+    "day_night = 1      ; modern: outdoors, light follows the game's clock (dawn, dusk, night)\n"
     "hd_dir = mods/hd   ; modern: HD packs (hd_index.tsv, made by the mod manager)\n"
     "hd_text_font =     ; .ttf/.otf font for it (default: the system's, e.g. Segoe UI)\n"
     "\n"

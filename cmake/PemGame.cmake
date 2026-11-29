@@ -186,6 +186,7 @@ add_executable(pokeemerald
     ${PEM_ROOT}/src/platform_pc/hd/gen5_pc.c
     ${PEM_ROOT}/src/platform_pc/hd/battle_hd_pc.c
     ${PEM_ROOT}/src/platform_pc/hd/wide_pc.c
+    ${PEM_ROOT}/src/platform_pc/hd/daynight_pc.c
     ${PEM_ROOT}/src/platform_pc/hd/text_hd_pc.c
     ${PEM_ROOT}/src/platform_pc/hd/charmap_pc.c
     ${PEM_GAME_DATA_OBJS})

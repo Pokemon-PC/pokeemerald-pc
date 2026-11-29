@@ -60,6 +60,12 @@ void pc_gpu_set_wide_active(bool on);
 void pc_gpu_track_sources(bool on);
 const uint32_t *pc_gpu_sources(int *stride);
 
+/* Day/night grading: channel = channel * mul / 256 + add (5-bit), for
+ * every layer but BG0. Set each frame (on = false: none). */
+void pc_gpu_set_tint(bool on, const uint16_t mul[3], const int16_t add[3]);
+/* Same grading for an ARGB colour of a pixel from BG layer_bg (4 = OBJ). */
+uint32_t pc_gpu_tint_argb(uint32_t argb, int layer_bg);
+
 /* Called at the start of each frame (line 0), before anything is drawn. */
 void pc_gpu_set_frame_callback(void (*fn)(void));
 

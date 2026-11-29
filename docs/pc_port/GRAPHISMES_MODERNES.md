@@ -14,6 +14,7 @@ battle_sprites = 1      ; sprites de combat animés de Noir 2 / Blanc 2
 gen5_rom =              ; ROM Noir 2 / Blanc 2 si elle n'est ni à côté du jeu ni dans rom_dir
 hd_text = 1             ; texte net à la résolution de la fenêtre (police TrueType)
 hd_text_font =          ; police .ttf/.otf (défaut : celle du système, Segoe UI sous Windows)
+day_night = 1           ; dehors, la lumière suit l'horloge du jeu (aube, crépuscule, nuit)
 hd_dir = mods/hd        ; packs HD (hd_index.tsv fusionné par le gestionnaire de mods)
 
 [video]
@@ -23,7 +24,7 @@ widescreen = 0          ; 1 = 16:9 sur la carte (menus et combats restent en 3:2
 ```
 
 Variables de test : `PEM_GFX=original|modern`, `PEM_FILTER`, `PEM_WIDE`,
-`PEM_SMOOTH`, `PEM_HD_TEXT`, `PEM_TEXT_FONT`, `PEM_HD_DIR`, `PEM_HD_DUMP=f.tsv`
+`PEM_SMOOTH`, `PEM_HD_TEXT`, `PEM_DAY_NIGHT`, `PEM_HOUR=h.h` (heure forcée), `PEM_TEXT_FONT`, `PEM_HD_DIR`, `PEM_HD_DUMP=f.tsv`
 (relève les tuiles affichées et leurs empreintes), `PEM_SHOT_OUTPUT=1` (capture
 de l'image agrandie/filtrée), `PEM_DATA_DIR`, `PEM_GEN5_ROM`,
 `PEM_G5_RATE` (images GBA par pas d'animation DS, 2 par défaut),
@@ -39,6 +40,7 @@ de l'image agrandie/filtrée), `PEM_DATA_DIR`, `PEM_GEN5_ROM`,
 | 16:9 | `gpu_pc.c` (côtés), `hd/wide_pc.c`, accesseur dans `field_camera.c` | ✅ sur la carte |
 | Fluidité 60 Hz | `video_pc.c` (vsync), `irq_pc.c`, `audio_pc.c` (débit suivi) | 🟡 compilé, à essayer avec une fenêtre |
 | Texte HD | `hd/text_hd_pc.c`, crochets dans `text.c` et `window.c`, `third_party/stb_truetype.h` | ✅ dialogues, menus, combat |
+| Jour / nuit | `hd/daynight_pc.c`, teinte dans `gpu_pc.c` | ✅ dehors, sur la carte ; les fenêtres de texte et menus ne changent pas |
 | Packs HD | `hd/hdpack_pc.c`, `third_party/stb_image.h`, vecteurs `tests/vecteurs/hd_empreintes.tsv` | ✅ tuiles BG 4bpp et 8bpp (dont fonds affines, sans rotation à l'intérieur de la tuile), sprites non affines ; palettes seules à faire |
 
 ### Sprites Noir 2 / Blanc 2
@@ -57,6 +59,17 @@ comparant la palette affichée à la palette de base) s'appliquent au sprite
 Noir 2. Formes : Zarbi, Morphéo, Deoxys (forme Vitesse, comme Émeraude),
 femelles quand Noir 2 en a. Restent en GBA : Spinda (taches), Clone, et tout
 ce qui n'est pas dans l'écran de combat.
+
+### Jour / nuit
+
+Sur les cartes extérieures (`IsMapTypeOutdoors`), l'image est teintée selon
+l'heure du jeu : horloge de la cartouche + décalage de la sauvegarde, lu comme
+`RtcCalcLocalTime()` mais dans une variable à part (aucune variable du jeu
+n'est modifiée). Aube rosée (vers 6 h), jour identique au GBA (8 h-17 h),
+crépuscule orangé (18 h 30), nuit bleutée (21 h 30-4 h 30), avec un passage
+progressif. Le fond 0 (fenêtres de texte, menus) n'est pas teinté ; les
+pixels des packs HD reçoivent la même teinte. À venir : lumières (fenêtres
+éclairées, lampadaires) via les packs HD.
 
 ### Texte HD
 

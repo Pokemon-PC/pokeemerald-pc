@@ -24,6 +24,8 @@ void pc_battle_hd_install(void);
 /* Game side (wide_pc.c): each frame, says whether the wide-screen sides
  * show the overworld and where the map is. */
 void pc_wide_frame(void);
+/* Game side (daynight_pc.c): day/night grading outdoors, each frame. */
+void pc_daynight_frame(void);
 /* Game side (text_hd_pc.c): high-resolution text, if enabled. */
 void pc_text_hd_init(void);
 

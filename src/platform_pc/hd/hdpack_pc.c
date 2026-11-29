@@ -391,6 +391,7 @@ static void hd_pass(const uint32_t *argb, int w, int h, uint32_t *out, int scale
                 u = hf ? 7 - px : px;
                 v = vf ? 7 - py : py;
             }
+            int layer = (s & 0x40000000u) ? 4 : (int)((s >> 22) & 3);
             const uint32_t *pic = picture((Entry *)e);
             if (pic == NULL) continue;
             int sc = e->scale, pw = tw * sc;
@@ -402,7 +403,7 @@ static void hd_pass(const uint32_t *argb, int w, int h, uint32_t *out, int scale
                     int ii = hf ? scale - 1 - i : i;
                     int hx = (u * scale + ii) * sc / scale;
                     uint32_t c = pic[hy * pw + hx];
-                    if ((c >> 24) >= 128) o[i] = c | 0xFF000000u;
+                    if ((c >> 24) >= 128) o[i] = pc_gpu_tint_argb(c | 0xFF000000u, layer);
                 }
             }
         }

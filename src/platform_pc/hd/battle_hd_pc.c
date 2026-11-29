@@ -145,6 +145,7 @@ static void frame(void) {
     PcObjOverride list[MAX_BATTLERS_COUNT];
     int n = 0;
     pc_wide_frame();
+    pc_daynight_frame();
     if (!pc_hd_battle_sprites() || gMain.callback2 != BattleMainCB2 || gBattleSpritesDataPtr == NULL) {
         pc_gpu_set_obj_overrides(NULL, 0);
         return;

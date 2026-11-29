@@ -72,6 +72,40 @@ const uint32_t *pc_gpu_sources(int *stride) {
     return &s_src[0][MAX_SIDE];   /* x = 0 */
 }
 
+/* Colour grading of the game layers (day/night): every BG1-3 / OBJ /
+ * backdrop pixel goes through a per-channel table; BG0 (text windows and
+ * menus) is left as it is. */
+static bool s_tint_on;
+static uint8_t s_tint[3][32];
+static uint16_t s_tint_mul[3];
+static int16_t s_tint_add[3];
+void pc_gpu_set_tint(bool on, const uint16_t mul[3], const int16_t add[3]) {
+    s_tint_on = on;
+    if (!on) return;
+    memcpy(s_tint_mul, mul, sizeof s_tint_mul);
+    memcpy(s_tint_add, add, sizeof s_tint_add);
+    for (int c = 0; c < 3; c++) {
+        for (int v = 0; v < 32; v++) {
+            int x = ((v * mul[c]) >> 8) + add[c];
+            s_tint[c][v] = (uint8_t)(x < 0 ? 0 : x > 31 ? 31 : x);
+        }
+    }
+}
+
+/* The same grading on a 0xAARRGGBB colour (HD pictures drawn later), for a
+ * pixel whose source layer is not BG0; unchanged when there is none. */
+uint32_t pc_gpu_tint_argb(uint32_t c, int layer_bg) {
+    if (!s_tint_on || layer_bg == 0) return c;
+    uint32_t o = c & 0xFF000000u;
+    for (int k = 0; k < 3; k++) {
+        int sh = 16 - 8 * k;   /* R, G, B */
+        int v = (int)((c >> sh) & 255);
+        int x = ((v * s_tint_mul[k]) >> 8) + s_tint_add[k] * 8;
+        o |= (uint32_t)(x < 0 ? 0 : x > 255 ? 255 : x) << sh;
+    }
+    return o;
+}
+
 #define MAX_OVERRIDES 8
 static PcObjOverride s_ovr[MAX_OVERRIDES];
 static int s_novr;
@@ -500,10 +534,14 @@ void pc_gpu_render_line(int y, uint32_t *out) {
             else if (effect == 2 && t1) c = brighten(c, evy, true);
             else if (effect == 3 && t1) c = brighten(c, evy, false);
         }
+        bool plain = c == raw;   /* no blending/brightness effect */
+        if (s_tint_on && top != 0) {
+            c = (uint16_t)(s_tint[0][c & 31] | s_tint[1][(c >> 5) & 31] << 5 | s_tint[2][(c >> 10) & 31] << 10);
+        }
         out[i] = to_argb(c);
         if (s_track) {
             uint32_t src = top < 4 ? s_bginfo[top][i] : top == 4 ? ol.src[i] : 0;
-            if (src && c == raw) src |= 1u << 24;
+            if (src && plain) src |= 1u << 24;
             s_src[y][MAX_SIDE + x] = src;
         }
     }
