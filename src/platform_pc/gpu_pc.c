@@ -60,6 +60,8 @@ void pc_gpu_set_wide_active(bool on) { s_wide_on = on; }
  * packs). Bit 31 valid, bit 24 colour shown as in the palette (no blending
  * or brightness effect). Text BG pixel (bit 30 clear): bits 0-15 tilemap
  * entry, 16-18 x and 19-21 y inside the tile (screen orientation), 22-23 BG.
+ * Affine BG pixel (bit 29 set): bits 0-7 tile number (8bpp), 16-18 x and
+ * 19-21 y inside the tile, 22-23 BG.
  * Sprite pixel (bit 30 set, non-affine sprites only): bits 0-6 OAM entry,
  * 8-13 x and 14-19 y in the sprite picture (after flips). */
 static uint32_t s_src[H][LW];
@@ -172,6 +174,10 @@ static void render_affine_bg(int bg, int y, uint16_t *line, int mode) {
             if (a >= 0x10000) continue;
             uint8_t ci = VRAM8[a];
             if (ci) l[x] = OPAQUE | (PAL[ci] & 0x7FFF);
+            if (s_track) {
+                s_bginfo[bg][x + s_side] = 0xA0000000u | VRAM8[mapaddr] | (uint32_t)(tx & 7) << 16 |
+                                           (uint32_t)(ty & 7) << 19 | (uint32_t)bg << 22;
+            }
         }
         return;
     }

@@ -23,6 +23,7 @@
  * PEM_HD_DUMP=file: appends every (tile, palette) seen on screen, with the
  * raw tile bytes and colours, for building packs and tests:
  *   tile <TAB> hash <TAB> palette <TAB> 32 bytes hex <TAB> 16 colours (4 hex)
+ *        (8bpp BG tiles: 64 bytes and the 256 BG colours; palette hash over 512 bytes)
  *   obj  <TAB> hash <TAB> palette <TAB> w <TAB> h <TAB> bytes hex (1D) <TAB> colours
  * (sprites: non-affine 4bpp ones, when they are the front pixel somewhere).
  * file names in the index: at most 199 bytes.
@@ -227,23 +228,31 @@ static const uint8_t *const VRAM = (const uint8_t *)(uintptr_t)PC_VRAM_BASE;
 static const uint16_t *const PALRAM = (const uint16_t *)(uintptr_t)PC_PLTT_BASE;
 static const uint16_t *const OAM = (const uint16_t *)(uintptr_t)PC_OAM_BASE;
 
-static uint64_t pal_hash(int first) {   /* 16 colours from PALRAM[first] */
-    uint16_t c[16];
-    for (int i = 0; i < 16; i++) c[i] = PALRAM[first + i] & 0x7FFF;
-    return pc_xxh64(c, sizeof c, 0);
+/* n colours (16, or 256 for 8bpp BG tiles) from PALRAM[first]. */
+static uint64_t pal_hash_n(int first, int n) {
+    uint16_t c[256];
+    for (int i = 0; i < n; i++) c[i] = PALRAM[first + i] & 0x7FFF;
+    return pc_xxh64(c, (size_t)n * 2, 0);
 }
+static uint64_t pal_hash(int first) { return pal_hash_n(first, 16); }
+
+/* BG palettes, hashed once per frame: 16 banks of 16, and all 256. */
+static uint32_t s_pal_frame;
+static uint64_t s_bg_pal16[16], s_bg_pal256;
+static void bg_pals(void);
 
 /* Per-frame caches. */
-typedef struct { uint32_t frame; uint32_t addr; uint64_t hash; } TileHash;
+typedef struct { uint32_t frame; uint32_t addr; int len; uint64_t hash; } TileHash;
 static TileHash s_tile_cache[4096];
 typedef struct { uint32_t frame; const Entry *e; bool none; } ObjCache;
 static ObjCache s_obj_cache[128];
 
 static uint64_t tile_hash(uint32_t addr, int len) {
     TileHash *t = &s_tile_cache[(addr / 32) & 4095];
-    if (t->frame != s_frame || t->addr != addr) {
+    if (t->frame != s_frame || t->addr != addr || t->len != len) {
         t->frame = s_frame;
         t->addr = addr;
+        t->len = len;
         t->hash = pc_xxh64(VRAM + addr, (size_t)len, 0);
     }
     return t->hash;
@@ -263,12 +272,20 @@ static bool dump_first(uint64_t th, uint64_t ph) {
     return true;
 }
 
-static void dump_tile(uint64_t th, uint64_t ph, uint32_t addr, int pal_first) {
+static void bg_pals(void) {
+    if (s_pal_frame == s_frame) return;
+    s_pal_frame = s_frame;
+    for (int b = 0; b < 16; b++) s_bg_pal16[b] = pal_hash(b * 16);
+    s_bg_pal256 = pal_hash_n(0, 256);
+}
+
+/* 4bpp: 32 bytes and 16 colours; 8bpp: 64 bytes and 256 colours. */
+static void dump_tile(uint64_t th, uint64_t ph, uint32_t addr, int pal_first, bool bpp8) {
     if (!dump_first(th, ph)) return;
     fprintf(s_dump, "tile\t%016llx\t%016llx\t", (unsigned long long)th, (unsigned long long)ph);
-    for (int b = 0; b < 32; b++) fprintf(s_dump, "%02x", VRAM[addr + b]);
+    for (int b = 0; b < (bpp8 ? 64 : 32); b++) fprintf(s_dump, "%02x", VRAM[addr + b]);
     fputc('\t', s_dump);
-    for (int c = 0; c < 16; c++) fprintf(s_dump, "%04x", PALRAM[pal_first + c] & 0x7FFF);
+    for (int c = 0; c < (bpp8 ? 256 : 16); c++) fprintf(s_dump, "%04x", PALRAM[pal_first + c] & 0x7FFF);
     fputc('\n', s_dump);
 }
 
@@ -338,18 +355,33 @@ static void hd_pass(const uint32_t *argb, int w, int h, uint32_t *out, int scale
                 if (e == NULL) continue;
                 u = (s >> 8) & 63;
                 v = (s >> 14) & 63;
+            } else if (s & 0x20000000u) {     /* affine BG tile: 8bpp, no flips */
+                int bg = (s >> 22) & 3;
+                uint16_t cnt = *(const uint16_t *)(uintptr_t)(PC_IO_BASE + 0x08 + bg * 2);
+                uint32_t addr = ((cnt >> 2) & 3) * 0x4000u + (s & 0xFFu) * 64u;
+                if (addr + 64 > 0x10000) continue;
+                uint64_t th64 = tile_hash(addr, 64);
+                bg_pals();
+                if (s_dump) dump_tile(th64, s_bg_pal256, addr, 0, true);
+                e = find(th64, s_bg_pal256, false);
+                if (e == NULL) continue;
+                tw = th = 8;
+                hf = vf = false;
+                u = (s >> 16) & 7;
+                v = (s >> 19) & 7;
             } else {                          /* BG tile */
                 int bg = (s >> 22) & 3;
                 uint16_t ent = (uint16_t)s;
                 uint16_t cnt = *(const uint16_t *)(uintptr_t)(PC_IO_BASE + 0x08 + bg * 2);
                 bool bpp8 = (cnt >> 7) & 1;
-                if (bpp8) continue;   /* 4bpp only for now */
-                uint32_t addr = ((cnt >> 2) & 3) * 0x4000u + (ent & 0x3FFu) * 32;
-                if (addr + 32 > 0x10000) continue;
-                uint64_t th64 = tile_hash(addr, 32);
-                int pal_first = (ent >> 12) * 16;
-                uint64_t ph = pal_hash(pal_first);
-                if (s_dump) dump_tile(th64, ph, addr, pal_first);
+                int len = bpp8 ? 64 : 32;
+                uint32_t addr = ((cnt >> 2) & 3) * 0x4000u + (ent & 0x3FFu) * (uint32_t)len;
+                if (addr + (uint32_t)len > 0x10000) continue;
+                uint64_t th64 = tile_hash(addr, len);
+                bg_pals();
+                int pal_first = bpp8 ? 0 : (ent >> 12) * 16;
+                uint64_t ph = bpp8 ? s_bg_pal256 : s_bg_pal16[ent >> 12];
+                if (s_dump) dump_tile(th64, ph, addr, pal_first, bpp8);
                 e = find(th64, ph, false);
                 if (e == NULL) continue;
                 tw = th = 8;

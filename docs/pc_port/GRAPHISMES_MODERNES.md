@@ -39,7 +39,7 @@ de l'image agrandie/filtrée), `PEM_DATA_DIR`, `PEM_GEN5_ROM`,
 | 16:9 | `gpu_pc.c` (côtés), `hd/wide_pc.c`, accesseur dans `field_camera.c` | ✅ sur la carte |
 | Fluidité 60 Hz | `video_pc.c` (vsync), `irq_pc.c`, `audio_pc.c` (débit suivi) | 🟡 compilé, à essayer avec une fenêtre |
 | Texte HD | `hd/text_hd_pc.c`, crochets dans `text.c` et `window.c`, `third_party/stb_truetype.h` | ✅ dialogues, menus, combat |
-| Packs HD | `hd/hdpack_pc.c`, `third_party/stb_image.h`, vecteurs `tests/vecteurs/hd_empreintes.tsv` | ✅ tuiles BG et sprites non affines ; palettes seules et 8bpp à faire |
+| Packs HD | `hd/hdpack_pc.c`, `third_party/stb_image.h`, vecteurs `tests/vecteurs/hd_empreintes.tsv` | ✅ tuiles BG 4bpp et 8bpp (dont fonds affines, sans rotation à l'intérieur de la tuile), sprites non affines ; palettes seules à faire |
 
 ### Sprites Noir 2 / Blanc 2
 
@@ -79,8 +79,9 @@ tile|obj  empreinte  empreinte_palette|*  largeur  hauteur  echelle  fichier.png
 Empreinte = XXH64 (graine 0, 16 chiffres hexa minuscules) des octets de la
 tuile en VRAM (32 en 4bpp) ou de l'image du sprite (tuiles en ordre 1D) ;
 palette = XXH64 des 16 couleurs (32 octets BGR555, bit 15 à 0), `*` = toute
-palette. PNG RGBA de taille exacte (largeur×échelle, hauteur×échelle) ; alpha
-< 128 = rendu d'origine ; chemin du fichier : 199 octets au plus. Relev�
+palette. Tuile 8bpp (fond texte 8bpp ou fond affine, comme le logo du titre) :
+empreinte sur 64 octets, palette = les 256 couleurs de fond (512 octets). PNG RGBA de taille exacte (largeur×échelle, hauteur×échelle) ; alpha
+< 128 = rendu d'origine ; chemin du fichier : 199 octets au plus. Relevé
 `PEM_HD_DUMP` : lignes `tile` (empreinte, palette, 32 octets, 16 couleurs) et
 `obj` (empreinte, palette, largeur, hauteur, octets en ordre 1D, couleurs). Les packs sont des mods (`mod.json` + `hd/`) que le
 gestionnaire fusionne en un seul index (voir `docs/modding/15-packs-hd.md` de

@@ -220,7 +220,7 @@ static void hires_pass(const uint32_t *argb, int w, int h, uint32_t *out, int sc
     for (int y = 0; y < h && y < 160; y++) {
         for (int x = 0; x < 240; x++) {
             uint32_t s = src[y * stride + x];
-            if (!(s & 0x80000000u) || !(s & (1u << 24)) || (s & 0x40000000u)) continue;
+            if (!(s & 0x80000000u) || !(s & (1u << 24)) || (s & 0x60000000u)) continue;
             int bg = (s >> 22) & 3;
             u16 e = (u16)s;
             int tile = e & 0x3FF, px = (s >> 16) & 7, py = (s >> 19) & 7;
