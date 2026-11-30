@@ -60,7 +60,8 @@ add_library(pem_hal STATIC
     ${PEM_PC_DIR}/nullread_pc.c
     ${PEM_PC_DIR}/config_pc.c
     ${PEM_PC_DIR}/hd/filter_pc.c
-    ${PEM_PC_DIR}/hd/hdpack_pc.c)
+    ${PEM_PC_DIR}/hd/hdpack_pc.c
+    ${PEM_PC_DIR}/hd/gl_pc.c)
 target_include_directories(pem_hal PUBLIC ${PEM_PC_DIR})
 target_compile_definitions(pem_hal PUBLIC PLATFORM_PC=1)
 target_link_libraries(pem_hal PUBLIC pem::SDL2)

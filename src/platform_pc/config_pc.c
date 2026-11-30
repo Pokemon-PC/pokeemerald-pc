@@ -60,6 +60,8 @@ static const char kDefault[] =
     "fullscreen = 0     ; 1 = start in full screen (F11 or Alt+Enter toggles)\n"
     "; modern style: none (sharp pixels), smooth (bilinear), scale2x or xbr\n"
     "filter = none\n"
+    "renderer = opengl  ; modern style: opengl (shaders below) or sdl\n"
+    "shader = sharp     ; opengl: sharp (crisp, even pixels), lcd (GBA screen), crt, smooth, nearest\n"
     "smooth = 1         ; modern style: in step with a 60 Hz (120, 240...) display, no tearing or judder\n"
     "widescreen = 0     ; modern style: 1 = 16:9 (wider view of the map; menus and battles keep 3:2)\n"
     "\n"

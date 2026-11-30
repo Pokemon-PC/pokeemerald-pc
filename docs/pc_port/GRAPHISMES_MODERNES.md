@@ -18,13 +18,15 @@ day_night = 1           ; dehors, la lumière suit l'horloge du jeu (aube, crép
 hd_dir = mods/hd        ; packs HD (hd_index.tsv fusionné par le gestionnaire de mods)
 
 [video]
+renderer = opengl       ; opengl (shaders) ou sdl
+shader = sharp          ; sharp (pixels nets et réguliers), lcd (écran GBA), crt, smooth, nearest
 filter = none           ; none, smooth (bilinéaire), scale2x ou xbr
 smooth = 1              ; en phase avec un écran 60 Hz (120, 240…) : ni saccade ni déchirure
 widescreen = 0          ; 1 = 16:9 sur la carte (menus et combats restent en 3:2)
 ```
 
 Variables de test : `PEM_GFX=original|modern`, `PEM_FILTER`, `PEM_WIDE`,
-`PEM_SMOOTH`, `PEM_HD_TEXT`, `PEM_DAY_NIGHT`, `PEM_HOUR=h.h` (heure forcée), `PEM_TEXT_FONT`, `PEM_HD_DIR`, `PEM_HD_DUMP=f.tsv`
+`PEM_SMOOTH`, `PEM_RENDERER=opengl|sdl`, `PEM_SHADER`, `PEM_HIDDEN=1` (fenêtre cachée : tests du vrai rendu sans rien afficher), `PEM_HD_TEXT`, `PEM_DAY_NIGHT`, `PEM_HOUR=h.h` (heure forcée), `PEM_TEXT_FONT`, `PEM_HD_DIR`, `PEM_HD_DUMP=f.tsv`
 (relève les tuiles affichées et leurs empreintes), `PEM_SHOT_OUTPUT=1` (capture
 de l'image agrandie/filtrée), `PEM_DATA_DIR`, `PEM_GEN5_ROM`,
 `PEM_G5_RATE` (images GBA par pas d'animation DS, 2 par défaut),
@@ -40,6 +42,7 @@ de l'image agrandie/filtrée), `PEM_DATA_DIR`, `PEM_GEN5_ROM`,
 | 16:9 | `gpu_pc.c` (côtés), `hd/wide_pc.c`, accesseur dans `field_camera.c` | ✅ sur la carte |
 | Fluidité 60 Hz | `video_pc.c` (vsync), `irq_pc.c`, `audio_pc.c` (débit suivi) | 🟡 compilé, à essayer avec une fenêtre |
 | Texte HD | `hd/text_hd_pc.c`, crochets dans `text.c` et `window.c`, `third_party/stb_truetype.h` | ✅ dialogues, menus, combat |
+| Rendu OpenGL | `hd/gl_pc.c`, `video_pc.c` | ✅ shaders sharp / lcd / crt / smooth / nearest ; repli sur le rendu SDL |
 | Jour / nuit | `hd/daynight_pc.c`, teinte dans `gpu_pc.c` | ✅ dehors, sur la carte ; les fenêtres de texte et menus ne changent pas |
 | Packs HD | `hd/hdpack_pc.c`, `third_party/stb_image.h`, vecteurs `tests/vecteurs/hd_empreintes.tsv` | ✅ tuiles BG 4bpp et 8bpp (dont fonds affines, sans rotation à l'intérieur de la tuile), sprites non affines ; palettes seules à faire |
 
@@ -59,6 +62,19 @@ comparant la palette affichée à la palette de base) s'appliquent au sprite
 Noir 2. Formes : Zarbi, Morphéo, Deoxys (forme Vitesse, comme Émeraude),
 femelles quand Noir 2 en a. Restent en GBA : Spinda (taches), Clone, et tout
 ce qui n'est pas dans l'écran de combat.
+
+### Rendu OpenGL
+
+L'image finie (après filtres, packs HD et texte HD) devient une texture
+OpenGL 2.1 dessinée par un shader, dans un framebuffer de la taille de la
+fenêtre (gardant les proportions, bandes noires sinon), puis copiée à
+l'écran. `sharp` (défaut) est la méthode « sharp-bilinear » (Themaister,
+domaine public) : les pixels restent nets et de taille égale même quand la
+fenêtre n'est pas un multiple entier (plein écran 1080p = ×6,75). `lcd`
+imite l'écran de la GBA (grille fine, couleurs un peu adoucies), `crt` un
+écran cathodique (lignes de balayage, masque). Les fonctions OpenGL sont
+chargées à l'exécution (aucune dépendance de compilation) ; si OpenGL ne
+démarre pas, le rendu SDL reprend.
 
 ### Jour / nuit
 

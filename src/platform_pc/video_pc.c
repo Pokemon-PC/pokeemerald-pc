@@ -12,6 +12,7 @@
 #include "platform_pc.h"
 #include "gpu_pc.h"
 #include "hd/filter_pc.h"
+#include "hd/gl_pc.h"
 #include "hd/hdpack_pc.h"
 
 #include <SDL.h>
@@ -68,6 +69,10 @@ static void (*s_frame_hook)(uint64_t, const uint32_t *);
 static PcFilter s_filter;
 static uint32_t *s_out;
 static int s_out_w = PC_GBA_WIDTH, s_out_h = PC_GBA_HEIGHT;
+/* OpenGL presentation (modern): the context is made at the first present,
+ * on the game's thread; if it fails, the SDL renderer takes over. */
+static bool s_gl, s_gl_pending, s_gl_vsync;
+static char s_gl_shader[32] = "sharp";
 static int s_in_w = PC_GBA_WIDTH;   /* rendered width (wide screen: more) */
 static bool s_out_wanted;   /* headless: filter only when shots ask for it */
 /* Smooth mode: presented in step with the display (vsync), one game frame
@@ -119,6 +124,10 @@ static void setup_filter(void) {
 }
 
 const uint32_t *pc_video_output(int *w, int *h) {
+    if (s_gl) {
+        const uint32_t *p = pc_gl_last(w, h);
+        if (p) return p;
+    }
     *w = s_out_w;
     *h = s_out_h;
     return s_out;
@@ -148,8 +157,33 @@ bool pc_video_init(void) {
         scale = 1;
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+    /* Renderer: opengl (modern style, default) or sdl. PEM_HIDDEN=1: a
+     * hidden window (tests of the real presentation, no window shown). */
+    const char *gstyle = getenv("PEM_GFX");
+    if (gstyle == NULL || !*gstyle) gstyle = pc_config_get("graphics", "style", "modern");
+    bool gmodern = strcmp(gstyle, "original") != 0 && strcmp(gstyle, "gba") != 0;
+    const char *rd = getenv("PEM_RENDERER");
+    if (rd == NULL || !*rd) rd = pc_config_get("video", "renderer", "opengl");
+    const char *sh = getenv("PEM_SHADER");
+    if (sh == NULL || !*sh) sh = pc_config_get("video", "shader", "sharp");
+    snprintf(s_gl_shader, sizeof s_gl_shader, "%s", sh);
+    s_gl_pending = gmodern && strcmp(rd, "opengl") == 0;
+    const char *hid = getenv("PEM_HIDDEN");
+    Uint32 wflags = SDL_WINDOW_RESIZABLE | (s_gl_pending ? SDL_WINDOW_OPENGL : 0) |
+                    ((hid && *hid && *hid != '0') ? SDL_WINDOW_HIDDEN : 0);
+    int win_w = s_in_w * scale, win_h = PC_GBA_HEIGHT * scale;
+    const char *ws = getenv("PEM_WINSIZE");   /* tests: any window size, e.g. 1620x1080 */
+    if (ws && sscanf(ws, "%dx%d", &win_w, &win_h) != 2) {
+        win_w = s_in_w * scale;
+        win_h = PC_GBA_HEIGHT * scale;
+    }
     s_win = SDL_CreateWindow("Pokemon Emerald", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             s_in_w * scale, PC_GBA_HEIGHT * scale, SDL_WINDOW_RESIZABLE);
+                             win_w, win_h, wflags);
+    if (!s_win && s_gl_pending) {
+        s_gl_pending = false;
+        s_win = SDL_CreateWindow("Pokemon Emerald", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                 s_in_w * scale, PC_GBA_HEIGHT * scale, wflags & ~(Uint32)SDL_WINDOW_OPENGL);
+    }
     if (!s_win) {
         pc_warn("SDL_CreateWindow: %s", SDL_GetError());
         return false;
@@ -170,6 +204,13 @@ bool pc_video_init(void) {
             s_repeat = k;
             break;
         }
+    }
+    if (s_gl_pending) {
+        s_gl_vsync = s_sync_hz > 0;
+        if (s_sync_hz > 0) pc_log("video: smooth, %d Hz display, %.2f game frames/s", refresh, s_sync_hz);
+        if (pc_config_int("video", "fullscreen", 0)) SDL_SetWindowFullscreen(s_win, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        load_key_map();
+        return true;   /* OpenGL starts at the first present */
     }
     s_ren = s_sync_hz > 0 ? SDL_CreateRenderer(s_win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC) : NULL;
     if (s_ren) {
@@ -214,7 +255,29 @@ void pc_video_present(const uint32_t *argb) {
         if (s_scale > 1) pc_hdpack_pass(argb, s_in_w, PC_GBA_HEIGHT, s_out, s_scale);
         if (s_hires && s_scale > 1) s_hires(argb, s_in_w, PC_GBA_HEIGHT, s_out, s_scale);
     }
-    if (s_headless || !s_tex) {
+    if (s_headless) {
+        return;
+    }
+    if (s_gl_pending) {
+        s_gl_pending = false;
+        s_gl = pc_gl_init(s_win, s_gl_shader, s_gl_vsync);
+        if (!s_gl) {   /* fall back to the SDL renderer */
+            pc_warn("video: OpenGL unavailable, SDL renderer");
+            s_ren = SDL_CreateRenderer(s_win, -1, SDL_RENDERER_ACCELERATED | (s_gl_vsync ? SDL_RENDERER_PRESENTVSYNC : 0));
+            if (!s_ren) s_ren = SDL_CreateRenderer(s_win, -1, SDL_RENDERER_SOFTWARE);
+            if (!s_ren) s_sync_hz = 0;
+            if (s_ren) {
+                SDL_RenderSetLogicalSize(s_ren, s_in_w, PC_GBA_HEIGHT);
+                s_tex = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, s_out_w, s_out_h);
+            }
+        }
+    }
+    if (s_gl) {
+        pc_gl_present(s_out ? s_out : argb, s_out ? s_out_w : s_in_w, s_out ? s_out_h : PC_GBA_HEIGHT,
+                      s_in_w, PC_GBA_HEIGHT, s_repeat);
+        return;
+    }
+    if (!s_tex) {
         return;
     }
     SDL_UpdateTexture(s_tex, NULL, s_out ? s_out : argb, s_out_w * 4);
@@ -312,6 +375,8 @@ uint16_t pc_input_poll(void) {
 
 void pc_video_shutdown(void) {
     if (s_pad) SDL_GameControllerClose(s_pad);
+    if (s_gl) pc_gl_shutdown();
+    s_gl = false;
     if (s_tex) SDL_DestroyTexture(s_tex);
     if (s_ren) SDL_DestroyRenderer(s_ren);
     if (s_win) SDL_DestroyWindow(s_win);
